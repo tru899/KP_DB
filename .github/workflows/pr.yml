@@ -1,0 +1,26 @@
+name: PR checks
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Project checks
+    runs-on: ubuntu-latest
+    env:
+      POSTGRES_PASSWORD: ci_owner_password
+      APP_DB_PASSWORD: ci_app_password
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Проверить синтаксис Python
+        run: python3 -m compileall -q app tests
+
+      - name: Проверить конфигурацию Docker Compose
+        run: docker compose --profile test config --quiet
+
