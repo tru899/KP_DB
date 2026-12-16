@@ -6,7 +6,7 @@ from pydantic import ConfigDict, BaseModel, Field
 class SupplyReceiptCreate(BaseModel):
     shop_id: int
     item_id: int
-    quantity: int = Field(..., gt=0)
+    quantity: int = Field(..., gt=0, le=2_147_483_647)
     comment: Optional[str] = None
 
 class StockBatchResponse(BaseModel):
@@ -33,7 +33,7 @@ class StockOperationResponse(BaseModel):
 class StockWriteOff(BaseModel):
     shop_id: int
     batch_id: int
-    quantity: int = Field(..., gt=0)
+    quantity: int = Field(..., gt=0, le=2_147_483_647)
     reason: str = Field(..., min_length=1)
 
 class StockBalance(BaseModel):

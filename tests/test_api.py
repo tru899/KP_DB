@@ -1,3 +1,4 @@
+from uuid import uuid4
 import pytest
 from httpx import AsyncClient
 
@@ -86,3 +87,41 @@ async def test_catalog_price_sort_and_page(client: AsyncClient):
     response = await client.get("/products/", params=params)
     assert response.status_code == 200
     assert [row["product_id"] for row in response.json()] == [1, 3]
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", [
+    "/stock/batches?shop_id=0", "/stock/batches?item_id=0", "/stock/operations?shop_id=0",
+    "/orders/?shop_id=0", "/orders/?status="
+])
+async def test_explicit_empty_filter(client, path):
+    response = await client.get(path)
+    assert response.status_code == 200
+    assert response.json() == []
+
+@pytest.mark.asyncio
+async def test_integer_range(client, db_conn):
+    count = await db_conn.fetchval("SELECT count(*) FROM stock_operations")
+    receipt = await client.post("/stock/receipt", json={"shop_id": 1, "item_id": 1, "quantity": 2**31})
+    assert receipt.status_code == 422
+    assert await db_conn.fetchval("SELECT count(*) FROM stock_operations") == count
+    response = await client.get(f"/users/{2**63}")
+    assert response.status_code == 400
+    assert response.json()["error"] and "None" not in response.json()["error"]
+
+@pytest.mark.asyncio
+async def test_price_precision(client):
+    response = await client.post("/products/", json={
+        "shop_id": 1, "category_id": 1, "name": "Цена с округлением", "price": "19.999",
+        "components": [{"item_id": 1, "quantity": 1}]
+    })
+    assert response.status_code == 422
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("address", [None, "", "   "])
+async def test_delivery_requires_address(client, address):
+    response = await client.post("/orders/", headers={"Idempotency-Key": str(uuid4())}, json={
+        "shop_id": 1, "user_id": 10, "is_delivery": True, "recipient_name": "Тест",
+        "recipient_phone": "123", "delivery_address": address, "delivery_at": "2026-12-20T10:00:00Z",
+        "items": [{"product_id": 1, "quantity": 1}]
+    })
+    assert response.status_code == 422

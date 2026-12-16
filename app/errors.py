@@ -24,7 +24,7 @@ async def app_exception_handler(request: Request, exc: FlowerAppException):
 
 async def asyncpg_exception_handler(request: Request, exc: asyncpg.PostgresError):
 
-    message = f"Ошибка базы данных PostgreSQL: {exc.message}"
+    message = exc.message or "Значение параметра не соответствует типу PostgreSQL"
     status_code = status.HTTP_400_BAD_REQUEST
 
     if isinstance(exc, asyncpg.UniqueViolationError):

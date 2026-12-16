@@ -1,5 +1,6 @@
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from uuid import UUID
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 import asyncpg
 from app.db import get_db_connection
 from app.schemas.orders import OrderCreate, OrderResponse, OrderDetailResponse
@@ -44,10 +45,11 @@ async def get_order(
 @router.post("/", response_model=OrderResponse, status_code=status.HTTP_201_CREATED)
 async def create_order(
     data: OrderCreate,
+    request_key: UUID = Header(..., alias="Idempotency-Key", description="UUID оформления. При повторе запроса используйте тот же UUID."),
     conn: asyncpg.Connection = Depends(get_db_connection)
 ):
     service = OrderService(conn)
-    return await service.create_order(data)
+    return await service.create_order(data, request_key)
 
 @router.post("/{order_id}/assign-courier/{courier_id}", response_model=OrderResponse)
 async def assign_courier(

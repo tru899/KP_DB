@@ -5,11 +5,11 @@ from pydantic import ConfigDict, BaseModel, Field, model_validator
 
 class OrderItemComponentCreate(BaseModel):
     item_id: int
-    quantity: int = Field(..., gt=0)
+    quantity: int = Field(..., gt=0, le=2_147_483_647)
 
 class OrderItemCreate(BaseModel):
     product_id: Optional[int] = None
-    quantity: int = Field(..., gt=0)
+    quantity: int = Field(..., gt=0, le=2_147_483_647)
 
     custom_components: Optional[List[OrderItemComponentCreate]] = None
 
@@ -30,6 +30,12 @@ class OrderCreate(BaseModel):
     delivery_address: Optional[str] = Field(None, max_length=255)
     delivery_at: datetime
     items: List[OrderItemCreate] = Field(..., min_length=1)
+
+    @model_validator(mode="after")
+    def validate_delivery_address(self):
+        if self.is_delivery and not (self.delivery_address and self.delivery_address.strip()):
+            raise ValueError("Для доставки укажите адрес")
+        return self
 
 class OrderResponse(BaseModel):
     order_id: int
