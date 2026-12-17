@@ -1,9 +1,12 @@
 import asyncio
+import os
 from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+
+from tests.conftest import connect
 
 @pytest_asyncio.fixture
 async def checkout(client):
@@ -93,3 +96,71 @@ async def test_key_scope_and_validation(client, db_conn, checkout):
         order_ids.add(reply.json()["order_id"])
     assert len(order_ids) == 3
     assert await order_counts(db_conn, checkout["shop_id"]) == (3, 4, 3, 3)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("lock_target", "fresh_stock"), [("shop", False), ("shop", True), ("batch", True)])
+async def test_batch_expires_while_order_waits(client, db_conn, checkout, lock_target, fresh_stock):
+    shop_id = checkout["shop_id"]
+    expired_id = await db_conn.fetchval("SELECT batch_id FROM stock_batches WHERE shop_id = $1", shop_id)
+    if fresh_stock:
+        response = await client.post("/stock/receipt", json={"shop_id": shop_id, "item_id": 1, "quantity": 4})
+        assert response.status_code == 201, response.text
+
+    owner = await connect("postgres", os.environ["TEST_OWNER_PASSWORD"])
+    pending = None
+    try:
+        expires_at = await owner.fetchval(
+            """
+            UPDATE stock_batches SET expires_at = clock_timestamp() + interval '3 seconds'
+            WHERE batch_id = $1 RETURNING expires_at
+            """, expired_id
+        )
+        async with owner.transaction():
+            if lock_target == "shop":
+                await owner.execute("SELECT shop_id FROM shops WHERE shop_id = $1 FOR NO KEY UPDATE", shop_id)
+            else:
+                await owner.execute("SELECT batch_id FROM stock_batches WHERE batch_id = $1 FOR UPDATE", expired_id)
+
+            pending = asyncio.create_task(client.post(
+                "/orders/", headers={"Idempotency-Key": str(uuid4())}, json=checkout
+            ))
+
+            async with asyncio.timeout(2.5):
+                while not await owner.fetchval(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND $1 = ANY(pg_blocking_pids(pid)))",
+                    owner.get_server_pid()
+                ):
+                    await asyncio.sleep(0.01)
+
+            assert await owner.fetchval("SELECT clock_timestamp() < $1::timestamptz", expires_at)
+            await owner.execute(
+                "SELECT pg_sleep(GREATEST(0, EXTRACT(EPOCH FROM $1::timestamptz - clock_timestamp()))::double precision)",
+                expires_at
+            )
+        response = await asyncio.wait_for(pending, timeout=5)
+    finally:
+        if pending is not None and not pending.done():
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+        await owner.close()
+
+    assert await db_conn.fetchval("SELECT qty_on_hand FROM stock_batches WHERE batch_id = $1", expired_id) == 10
+    if fresh_stock:
+        assert response.status_code == 201, response.text
+        assert await order_counts(db_conn, shop_id) == (1, 12, 1, 1)
+        movements = await db_conn.fetch(
+            """
+            SELECT m.batch_id, m.qty_delta, b.expires_at > clock_timestamp() AS fresh
+            FROM stock_movements m
+            INNER JOIN stock_operations o USING (operation_id)
+            INNER JOIN stock_batches b USING (batch_id)
+            WHERE o.order_id = $1 AND o.operation_type = 'sale'
+            """, response.json()["order_id"]
+        )
+        assert len(movements) == 1
+        assert movements[0]["batch_id"] != expired_id
+        assert (movements[0]["qty_delta"], movements[0]["fresh"]) == (-2, True)
+    else:
+        assert response.status_code == 409, response.text
+        assert "Недостаточно остатков" in response.json()["error"]
+        assert await order_counts(db_conn, shop_id) == (0, 10, 0, 0)

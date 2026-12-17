@@ -8,6 +8,7 @@ DECLARE
     v_order_status VARCHAR(20);
     v_operation_id BIGINT;
     v_remaining_needed BIGINT;
+    v_stock_checked_at TIMESTAMPTZ;
     v_deduct INTEGER;
     rec RECORD;
     v_batch RECORD;
@@ -96,6 +97,7 @@ BEGIN
         ORDER BY oic.item_id
     LOOP
         v_remaining_needed := rec.total_needed;
+        v_stock_checked_at := clock_timestamp();
 
         FOR v_batch IN
             SELECT
@@ -107,7 +109,7 @@ BEGIN
               AND qty_on_hand > 0
               AND (
                   expires_at IS NULL
-                  OR expires_at > now()
+                  OR expires_at > v_stock_checked_at
               )
             ORDER BY
                 expires_at ASC NULLS LAST,
@@ -125,13 +127,10 @@ BEGIN
             UPDATE stock_batches
             SET qty_on_hand = qty_on_hand - v_deduct
             WHERE batch_id = v_batch.batch_id
-              AND qty_on_hand >= v_deduct;
+              AND qty_on_hand >= v_deduct
+              AND (expires_at IS NULL OR expires_at > clock_timestamp());
 
-            IF NOT FOUND THEN
-                RAISE EXCEPTION
-                    'Не удалось списать партию %: недостаточно остатка',
-                    v_batch.batch_id;
-            END IF;
+            CONTINUE WHEN NOT FOUND;
 
             INSERT INTO stock_movements (
                 operation_id,
