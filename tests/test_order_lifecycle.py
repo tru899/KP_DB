@@ -7,7 +7,8 @@ from app.services.orders import OrderService
 from app.schemas.orders import OrderCreate
 
 @pytest.mark.asyncio
-async def test_order_race_and_return_to_original_batches(client, db_conn):
+@pytest.mark.parametrize("amount", [8, 10])
+async def test_order_race_and_return_to_original_batches(client, db_conn, owner_conn, amount):
     tag = uuid4().hex[:12]
     user = await client.post("/users/", json={"name": "Анна", "surname": "Петрова", "phone_number": tag})
     assert user.status_code == 201, user.text
@@ -22,8 +23,8 @@ async def test_order_race_and_return_to_original_batches(client, db_conn):
         "components": [{"item_id": 1, "quantity": 1}]
     })
     assert product.status_code == 201, product.text
-    for amount in (4, 6):
-        response = await client.post("/stock/receipt", json={"shop_id": shop_id, "item_id": 1, "quantity": amount})
+    for supply in (4, 6):
+        response = await client.post("/stock/receipt", json={"shop_id": shop_id, "item_id": 1, "quantity": supply})
         assert response.status_code == 201, response.text
 
     async def batches():
@@ -38,10 +39,10 @@ async def test_order_race_and_return_to_original_batches(client, db_conn):
         }
 
     assert await batches() == [4, 6]
-    responses = await asyncio.gather(*(client.post("/orders/", json=order(8)) for _ in range(2)))
+    responses = await asyncio.gather(*(client.post("/orders/", json=order(amount), headers={"Idempotency-Key": str(uuid4())}) for _ in range(2)))
     assert sorted(r.status_code for r in responses) == [201, 409], [r.text for r in responses]
     order_id = next(r.json()["order_id"] for r in responses if r.status_code == 201)
-    assert await batches() == [0, 2]
+    assert await batches() == [0, 10 - amount]
     assert await db_conn.fetchval("SELECT count(*) FROM orders WHERE shop_id = $1", shop_id) == 1
 
     responses = await asyncio.gather(*(client.post(f"/orders/{order_id}/cancel") for _ in range(2)))
@@ -53,15 +54,26 @@ async def test_order_race_and_return_to_original_batches(client, db_conn):
         INNER JOIN stock_movements USING (operation_id) WHERE order_id = $1 GROUP BY operation_type
         """, order_id
     )
-    assert {r["operation_type"]: r["quantity"] for r in ledger} == {"sale": -8, "return": 8}
+    assert {r["operation_type"]: r["quantity"] for r in ledger} == {"sale": -amount, "return": amount}
+
+    history = await owner_conn.fetch(
+        """
+        SELECT old_data->>'status', new_data->>'status', changed_by FROM audit_log
+        WHERE table_name = 'orders' AND operation = 'UPDATE' AND record_key = jsonb_build_object('order_id', $1::bigint)
+        ORDER BY audit_id
+        """, order_id
+    )
+    assert [tuple(row) for row in history] == [
+        ("new", "assembling", "flower_app_user"), ("assembling", "cancelled", "flower_app_user")
+    ]
 
     batch_id = await db_conn.fetchval("SELECT min(batch_id) FROM stock_batches WHERE shop_id = $1", shop_id)
     data = {"shop_id": shop_id, "batch_id": batch_id, "quantity": 3, "reason": "Повреждение"}
     foreign = await client.post("/stock/write-off", json={**data, "shop_id": 1})
     assert foreign.status_code == 409
     assert await batches() == [4, 6]
-    assert (await client.post("/stock/write-off", json=data)).status_code == 201
-    assert (await client.post("/stock/write-off", json=data)).status_code == 409
+    responses = await asyncio.gather(*(client.post("/stock/write-off", json=data) for _ in range(2)))
+    assert sorted(r.status_code for r in responses) == [201, 409]
     assert await batches() == [1, 6]
 
 @pytest.mark.asyncio
@@ -98,7 +110,7 @@ async def test_return_after_expiry_and_cancellation_of_draft(owner_conn):
         shop_id=shop_id, user_id=user_id, recipient_name="Тест", recipient_phone="123",
         is_delivery=False, delivery_at=datetime.now(timezone.utc),
         items=[{"quantity": 1, "custom_components": [{"item_id": 1, "quantity": 3}]}]
-    ))
+    ), uuid4())
     await owner_conn.execute(
         "UPDATE stock_batches SET received_at = now() - interval '5 days', expires_at = now() - interval '1 hour' WHERE shop_id = $1",
         shop_id

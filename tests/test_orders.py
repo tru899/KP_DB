@@ -1,3 +1,4 @@
+from uuid import uuid4
 import pytest
 from datetime import datetime, timedelta
 import asyncpg
@@ -28,7 +29,7 @@ async def test_create_order_with_stock_fifo(db_conn: asyncpg.Connection):
         ]
     )
 
-    created_order = await service.create_order(order_data)
+    created_order = await service.create_order(order_data, uuid4())
     assert created_order["order_id"] is not None
     assert created_order["status"] == "assembling"
 
@@ -57,7 +58,7 @@ async def test_order_rollback_on_insufficient_stock(db_conn: asyncpg.Connection)
     )
 
     with pytest.raises(InsufficientStockError):
-        await service.create_order(order_data)
+        await service.create_order(order_data, uuid4())
 
     orphan_order = await db_conn.fetchrow(
         "SELECT * FROM orders WHERE recipient_name = 'Покупатель Овербукинг'"
@@ -88,7 +89,7 @@ async def test_create_custom_bouquet_order(db_conn: asyncpg.Connection):
         ]
     )
 
-    created_order = await service.create_order(order_data)
+    created_order = await service.create_order(order_data, uuid4())
     assert created_order["order_id"] is not None
 
     oi = await db_conn.fetchrow(
